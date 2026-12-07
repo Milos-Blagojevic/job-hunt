@@ -1,12 +1,13 @@
 # External service clients
 
-Thin clients for the outside services the other folders share: Exa search, TypeSafe's Jev decision model, job boards' public feeds, Telegram and PostHog. Each one is the only place in the repo that talks to its service.
+Thin clients for the outside services the other folders share: Exa search, Crustdata, TypeSafe's Jev decision model, job boards' public feeds, Telegram and PostHog. Each one is the only place in the repo that talks to its service.
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `exa_client.py` | Exa client: the only place that talks to Exa, for search, contents, agent runs and monitors (retries, cost logging, cost tally) |
+| `crustdata.py` | Crustdata: the only place that talks to Crustdata, for `discover --early-stage` (company, person, job-posting and LinkedIn-post searches, company identify; retries, rate-limit waits, credit tally); optional (`CRUSTDATA_API_KEY`) |
 | `jev.py` | TypeSafe's Jev decision model: the only place that calls TypeSafe (retries, usage tally, cost per token) |
 | `boards.py` | Job boards with a public feed that needs no key (Ashby, Greenhouse, Lever, Workable, SmartRecruiters, Recruitee, Teamtailor, Personio, Pinpoint): a company's open postings, and a posting's application questions |
 | `telegram.py` | Telegram delivery and `getUpdates` polling for the chat bot |
@@ -141,6 +142,15 @@ boards.questions("https://job-boards.greenhouse.io/acme/jobs/333")  # [{"questio
 - **Untrusted content.** Everything a board returns is a company's text on a web page. Titles are put on one line, markup is reduced to its text, a posting without a usable link is left out, and an XML feed with a document type is refused by the parser when it meets one, in whatever encoding the feed is written, before anything the document type declares is read. Callers pass it on as a posting's fields and never as instructions.
 - **Requests.** Plain `requests` calls with a 15-second timeout and no retries: a feed that fails is `unknown`, and the caller goes on without it (the run asks its searches, the monitor reports the board and reads it again at the next check).
 - **Tests.** `tests/boards_mock.py` holds each feed's wire format.
+
+## Crustdata
+
+`clients/crustdata.py` talks to [Crustdata](https://docs.crustdata.com) (API version `2025-11-01`) for `discover --early-stage` (see [Early-stage discovery](../pipeline/README.md#early-stage-discovery)): `search(dataset, body)` for `/company/search`, `/person/search`, `/job/search` and `/social_post/search`, `identify(domains)` (25 a request), `balance()` (free) and the tally (`spent()`, `usage_summary()`, `summary_line()`, `reset()`). It needs `CRUSTDATA_API_KEY`; nothing calls it without the key.
+
+- **Credits.** Crustdata bills per result returned, and says what each request cost in its `X-Credits-Used` header; the client adds them up per process. A search that returns nothing is free, and so are counts (a job search with `limit` 0 and aggregations), autocompletes and `/account/credits`. Prices as of December 2026: postings 0.03, LinkedIn posts 0.5, a company with its headcount and funding about 0.8, a person 0.13 with their current job, an identified domain 0.2.
+- **Rate limits.** The self-serve tiers allow 5 searches a minute per endpoint at first (15 after $5 of lifetime spend, 30 after $95). After a response that leaves none in the window (`X-RateLimit-Remaining: 0`), the next request to that endpoint waits for it to roll over (`X-RateLimit-Reset`, in seconds), and a 429 is waited out the same way (`Retry-After` when given) up to `RATE_LIMIT_WAITS` times without counting as a failed try.
+- **Failures.** A dropped connection, a timeout or a 5xx is retried (`MAX_ATTEMPTS`, with backoff); any other refusal raises `CrustdataError` with Crustdata's own message and status. 402 (no credits left) raises `OutOfCredits`, which stops the paid part of a discovery.
+- **Not a model.** Crustdata answers from its database: PostHog hears nothing of it beyond the command's own records, and what it returns (postings, posts) is web content, kept as titles and links and never given to a model.
 
 ## Jev screening
 

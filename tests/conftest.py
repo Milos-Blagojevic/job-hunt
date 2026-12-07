@@ -5,7 +5,8 @@ import pytest
 import requests
 import responses
 
-from clients import exa_client, jev, posthog_client
+from clients import crustdata, exa_client, jev, posthog_client
+from crustdata_mock import CrustdataMock
 from exa_mock import ExaMock
 from jev_mock import JevMock
 from pipeline import research, scoring
@@ -15,7 +16,7 @@ from posthog_mock import PostHogMock
 @pytest.fixture(autouse=True)
 def http():
     """Intercepts every HTTP request made through `requests` (Exa SDK, Ashby, posting checks, Telegram, TypeSafe,
-    PostHog).
+    Crustdata, PostHog).
 
     Nothing reaches the network. A request with no registered mock fails the test, even when the code
     under test swallows the resulting ConnectionError.
@@ -39,14 +40,17 @@ def _isolate(monkeypatch, http):
     for var in ("ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SCORING_MODEL", "DASHBOARD_URL",
                 "RAILWAY_PUBLIC_DOMAIN", "OUTLOOK_CLIENT_ID", "OUTLOOK_TENANT", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET",
                 "TYPESAFE_API_KEY", "JEV_MODEL", "CHAT_BOT", "LOGFIRE_TOKEN", "POSTHOG_PROJECT_TOKEN", "POSTHOG_HOST",
-                "POSTHOG_SUPPORT_WIDGET"):
+                "POSTHOG_SUPPORT_WIDGET", "CRUSTDATA_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(exa_client, "BACKOFF_BASE_SECONDS", 0)
     monkeypatch.setattr(exa_client, "AGENT_POLL_SECONDS", 0)
     monkeypatch.setattr(exa_client, "_stop", threading.Event())
     monkeypatch.setattr(jev, "BACKOFF_BASE_SECONDS", 0)
+    monkeypatch.setattr(crustdata, "BACKOFF_BASE_SECONDS", 0)
+    monkeypatch.setattr(crustdata, "RATE_LIMIT_MAX_SECONDS", 0)
     exa_client.reset_costs()
     jev.reset()
+    crustdata.reset()
     research._board.cache_clear()
     yield
     posthog_client.shutdown()  # a test that turned PostHog on: what it queued is sent here, into the mock
@@ -61,6 +65,12 @@ def exa(http):
 def jev_api(http, monkeypatch):
     """Sets TYPESAFE_API_KEY and answers Jev requests: jev_api.on(lambda state, key, question: ...)."""
     return JevMock(http, monkeypatch)
+
+
+@pytest.fixture
+def crustdata_api(http, monkeypatch):
+    """Sets CRUSTDATA_API_KEY and answers Crustdata: crustdata_api.on("/job/search", handler) (crustdata_mock.py)."""
+    return CrustdataMock(http, monkeypatch)
 
 
 @pytest.fixture

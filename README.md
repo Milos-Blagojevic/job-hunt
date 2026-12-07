@@ -7,23 +7,28 @@ I built this job hunting app for my own job search. It uses [Exa](https://exa.ai
 ```mermaid
 flowchart LR
     exa["Exa<br/>search, agent runs, monitors"]
+    crustdata["Crustdata<br/>postings, LinkedIn posts, funding, people"]
     outlook["Outlook"]
     gmail["Gmail"]
 
     subgraph hunt ["hunt.py"]
         direction LR
+        discovery["Early-stage discovery<br/>companies without a data team"]
         research["Research<br/>companies and open roles"] --> jev["Jev screen<br/>drops clear misses"] --> claude["Claude<br/>fit score and verdict"]
         mail["Email updates<br/>applied, rejected, interview"]
         coach["Interview prep<br/>and review"]
         chat["Chat bot<br/>over your mail"]
     end
 
-    files[("Saved files<br/>out/, mail/, interviews/")]
+    files[("Saved files<br/>out/, discovered.csv, mail/, interviews/")]
     telegram["Telegram"]
     dashboard["Dashboard<br/>board, pipeline, interviews, runs"]
     mcp["MCP client"]
 
     exa --> research
+    crustdata --> discovery
+    exa --> discovery
+    discovery --> files
     outlook --> mail
     outlook --> chat
     gmail --> chat
@@ -37,15 +42,15 @@ flowchart LR
     dashboard --> mcp
 ```
 
-`hunt.py` is the command line and does the paid work (Exa, Jev, Claude). What it finds is saved as plain files in the data folder. The dashboard reads those files, keeps your statuses, notes and side projects in SQLite (`hunt.db`), and starts `hunt.py` commands as subprocesses, from a button, on a schedule or from an MCP client. Jev, TypeSafe's decision model, is an optional cheap screen in front of Claude. It drops only what it is confident about, and anything uncertain goes on to Claude.
+`hunt.py` is the command line and does the paid work (Exa, Crustdata, Jev, Claude). What it finds is saved as plain files in the data folder. The dashboard reads those files, keeps your statuses, notes and side projects in SQLite (`hunt.db`), and starts `hunt.py` commands as subprocesses, from a button, on a schedule or from an MCP client. Jev, TypeSafe's decision model, is an optional cheap screen in front of Claude. It drops only what it is confident about, and anything uncertain goes on to Claude.
 
 ## Layout
 
 | Path | Holds | Docs |
 |---|---|---|
 | `hunt.py` | The CLI entry point: `python hunt.py <command>` | [Commands](#commands) |
-| `clients/` | Clients for the external services the features share: Exa, TypeSafe's Jev, job boards' public feeds, Telegram, PostHog | [clients/README.md](clients/README.md) |
-| `pipeline/` | The job hunt: company research, open roles from the companies' job boards, Jev role screen and Claude fit scoring, new postings at the companies you watch (job boards and Exa monitors), news digest, application kits, saved-run format and lock | [pipeline/README.md](pipeline/README.md) |
+| `clients/` | Clients for the external services the features share: Exa, Crustdata, TypeSafe's Jev, job boards' public feeds, Telegram, PostHog | [clients/README.md](clients/README.md) |
+| `pipeline/` | The job hunt: company research, early-stage discovery (Crustdata), open roles from the companies' job boards, Jev role screen and Claude fit scoring, new postings at the companies you watch (job boards and Exa monitors), news digest, application kits, saved-run format and lock | [pipeline/README.md](pipeline/README.md) |
 | `inbox/` | Your mailboxes: browser sign-in, Outlook and Gmail APIs, email updates, the Telegram chat bot (your mail, and news digests on request) | [inbox/README.md](inbox/README.md) |
 | `interview/` | Interview files and talk metrics, Claude prep briefs and transcript reviews | [interview/README.md](interview/README.md) |
 | `evals/` | Public, human-labeled AI exams: Jev role-screen runner and reproducible results | [evals/README.md](evals/README.md) |
@@ -55,7 +60,7 @@ flowchart LR
 
 ## Setup
 
-Requires Python 3.11+ (`tomllib`), an Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)), an Anthropic API key and a Telegram bot. A TypeSafe API key ([console.typesafe.ai](https://console.typesafe.ai/keys)) is optional: it lets the Jev decision model screen out clear misses before Claude (see [Jev screening](clients/README.md#jev-screening)).
+Requires Python 3.11+ (`tomllib`), an Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)), an Anthropic API key and a Telegram bot. A TypeSafe API key ([console.typesafe.ai](https://console.typesafe.ai/keys)) is optional: it lets the Jev decision model screen out clear misses before Claude (see [Jev screening](clients/README.md#jev-screening)). A Crustdata API key ([crustdata.com](https://crustdata.com)) is optional too: `discover --early-stage` needs it (see [Early-stage discovery](pipeline/README.md#early-stage-discovery)).
 
 ```bash
 python -m venv .venv
@@ -74,10 +79,10 @@ python -m clients.exa_client
 
 ## Configure
 
-1. Add keys to `.env`: `EXA_API_KEY`, `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (see `.env.example` for how to get the Telegram values), and optionally `TYPESAFE_API_KEY` (see [Jev screening](clients/README.md#jev-screening)), `LOGFIRE_TOKEN` (traces of the chat bot's answers, without their text; see [Chat with your mail](inbox/README.md#chat-with-your-mail)) and `POSTHOG_PROJECT_TOKEN` with `POSTHOG_HOST` (analytics and observability in your PostHog project: what you do on the dashboard and the pages you open there, each call of its MCP endpoint's tools, each command and each model call, without anything they read or wrote; see [PostHog](clients/README.md#posthog)). The dashboard can also show PostHog Support's chat widget, which does send what you type in it: off unless you set `POSTHOG_SUPPORT_WIDGET=1` in its environment (see [Support widget](dashboard/README.md#support-widget)).
+1. Add keys to `.env`: `EXA_API_KEY`, `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (see `.env.example` for how to get the Telegram values), and optionally `TYPESAFE_API_KEY` (see [Jev screening](clients/README.md#jev-screening)), `CRUSTDATA_API_KEY` (early-stage discovery; see [Crustdata](clients/README.md#crustdata)), `LOGFIRE_TOKEN` (traces of the chat bot's answers, without their text; see [Chat with your mail](inbox/README.md#chat-with-your-mail)) and `POSTHOG_PROJECT_TOKEN` with `POSTHOG_HOST` (analytics and observability in your PostHog project: what you do on the dashboard and the pages you open there, each call of its MCP endpoint's tools, each command and each model call, without anything they read or wrote; see [PostHog](clients/README.md#posthog)). The dashboard can also show PostHog Support's chat widget, which does send what you type in it: off unless you set `POSTHOG_SUPPORT_WIDGET=1` in its environment (see [Support widget](dashboard/README.md#support-widget)).
 2. `cp profile.example.toml profile.toml`. `[search].roles`, `seniority` and `work_mode` are required (a command exits with `[search].<key> is required` otherwise). Under `[candidate]`, set `location` and point `cv_file` at your CV (`cp cv.example.md cv.md`, then edit; leave out contact details). The CV text is sent to the scoring model, never to Exa or Telegram. Without a CV or `experience`, fit is scored on role, seniority and location criteria only. `location` is used to judge whether "remote" roles are open to you (for example, US-only remote is not a fit). `notes` (preferences or deal-breakers) and `weak_spots` are also sent to the scorer (see Weak spots in [Run](pipeline/README.md#run)); optionally fill `gaps` (see Stretch in [Run](pipeline/README.md#run)).
 3. `cp companies.example.csv companies.csv` and list `name,domain` rows (the domain disambiguates similarly named companies). Domains are normalised as in `discover` and the dashboard: `https://`, `http://`, `www.` and any path after the host are stripped. A row whose domain still contains a `/` or has no `.` stops the run before any paid call, with the row named. A domain listed twice (case-insensitive) is researched once, with a warning. A file saved by Excel as "CSV UTF-8" (with a byte-order mark) is read as is.
-4. Optional: `[news].topics` in `profile.toml` for the news digest (scheduled, or when you ask the chat bot for news), `monitors.csv` (`cp monitors.example.csv monitors.csv`, `name,domain` rows, or add, edit and remove them under Monitors on the dashboard's Runs page) for the few companies whose new postings Exa should watch for you, and an Outlook sign-in for email updates (see [News digest](pipeline/README.md#news-digest), [Monitors](pipeline/README.md#monitors) and [Email updates](inbox/README.md#email-updates)). A profile that still has `[monitor].companies` from before stops `monitor-sync` until those companies are moved to `monitors.csv`; a `[watch]` table is no longer read. Fiber's jobs database as an extra source of open roles is chosen per run, not here: `run --fiber`, or **With Fiber** on the dashboard's Runs page (see Role search in [Run](pipeline/README.md#run); it costs more per company).
+4. Optional: `[news].topics` in `profile.toml` for the news digest (scheduled, or when you ask the chat bot for news), `[early_stage]` for `discover --early-stage` (company size, rounds, how small a data team, countries, the credits a run may spend; every key has a default), `monitors.csv` (`cp monitors.example.csv monitors.csv`, `name,domain` rows, or add, edit and remove them under Monitors on the dashboard's Runs page) for the few companies whose new postings Exa should watch for you, and an Outlook sign-in for email updates (see [News digest](pipeline/README.md#news-digest), [Early-stage discovery](pipeline/README.md#early-stage-discovery), [Monitors](pipeline/README.md#monitors) and [Email updates](inbox/README.md#email-updates)). A profile that still has `[monitor].companies` from before stops `monitor-sync` until those companies are moved to `monitors.csv`; a `[watch]` table is no longer read. Fiber's jobs database as an extra source of open roles is chosen per run, not here: `run --fiber`, or **With Fiber** on the dashboard's Runs page (see Role search in [Run](pipeline/README.md#run); it costs more per company).
 
 ## Commands
 
@@ -86,6 +91,7 @@ python -m clients.exa_client
 | Command | What it does | Paid calls | Telegram | Details |
 |---|---|---|---|---|
 | `python hunt.py discover` | Suggests new companies to research | Exa | No | [Run](pipeline/README.md#run) |
+| `python hunt.py discover --early-stage` | Finds early-stage companies with no data team or a small one (data-role postings, LinkedIn and web posts, recent funding) | Crustdata credits (at most `[early_stage].max_credits` a run), one Exa search | No | [Early-stage discovery](pipeline/README.md#early-stage-discovery) |
 | `python hunt.py run` | Researches and scores every company in `companies.csv` | Exa, Jev, Claude (and an Exa agent run with Fiber per company with `--fiber`) | Yes, unless `--dry-run` or `--research-only` | [Run](pipeline/README.md#run) |
 | `python hunt.py send` | Sends a saved run's notification again | No | Yes | [Run](pipeline/README.md#run) |
 | `python hunt.py monitor-sync` | Creates, updates and deletes the Exa monitors to match `monitors.csv` | None by itself; Exa then bills each monitor's runs ($0.002 a run, two a day) | No | [Monitors](pipeline/README.md#monitors) |
@@ -127,6 +133,7 @@ python -m clients.exa_client
 | `monitors.example.csv` | Template for `monitors.csv` (git-ignored): the companies `monitor-sync` keeps an Exa monitor for |
 | `out/` | Raw per-run JSON results (git-ignored) |
 | `discovered.csv` | History of every company `discover` has suggested (git-ignored) |
+| `discover_state.json` | What `discover --early-stage` found and checked: the LinkedIn posts read, each company kept or rejected (with the reason) and the signals of each, so nothing is paid for twice (git-ignored) |
 | `watch_state.json` | Postings the removed watch list reported (git-ignored); still read so those you track on Pipeline keep their titles |
 | `monitor_state.json` | Your Exa monitors, the last run read of each and the postings already judged (git-ignored) |
 | `hunt.db` | Dashboard database: copies of the files above plus your statuses, notes, side projects, job history, answers to email suggestions and the applications you added from email (git-ignored; back it up with the dashboard stopped, since its `hunt.db-wal` and `hunt.db-shm` sidecars hold the newest changes until a checkpoint) |

@@ -409,7 +409,8 @@ def test_posthog_hears_each_call_by_tool_and_each_change_as_the_pages_report_it_
         project = call(c, "create_project", title="PRIVATE-PROJECT")
         call(c, "update_project", project_id=project["id"], status="active")
         call(c, "create_interview", company="PRIVATE-EMPLOYER", role="PRIVATE-ROLE")
-        preview = call(c, "preview_job", kind="discover", focus="PRIVATE-FOCUS", limit=7)
+        preview = call(c, "preview_job", kind="discover", focus="PRIVATE-FOCUS", limit=7, early_stage=True)
+        assert preview["command"] == "python hunt.py discover --early-stage --limit 7 PRIVATE-FOCUS"
         finished(root, call(c, "start_job", token=preview["token"])["job_id"])
         with pytest.raises(Refused):
             call(c, "preview_job", kind="discover", focus="PRIVATE-FOCUS", limit=500)
@@ -452,7 +453,7 @@ def test_posthog_hears_each_call_by_tool_and_each_change_as_the_pages_report_it_
         ("interview_created", {"trigger": "mcp"}),
         ("mcp_tool_called", {"tool": "create_interview"}),
         ("mcp_tool_called", {"tool": "preview_job"}),
-        ("hunt_run_started", {"kind": "discover", "trigger": "mcp", "has_focus": True, "limit": 7}),
+        ("hunt_run_started", {"kind": "discover", "trigger": "mcp", "has_focus": True, "limit": 7, "early_stage": True}),
         ("mcp_tool_called", {"tool": "start_job"}),
         ("mcp_tool_called", {"tool": "preview_job"}),
         ("monitor_added", {"trigger": "mcp"}),

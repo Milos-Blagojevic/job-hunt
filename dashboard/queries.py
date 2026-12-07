@@ -161,8 +161,12 @@ def sparkline(history, width=240, height=64, pad=5):
     }
 
 
+LEAD_SIGNALS_SHOWN = 6
+
+
 def leads(conn, *, status=""):
-    """Discovered companies with their research state: new, queued (in companies.csv) or researched."""
+    """Discovered companies with their research state (new, queued in companies.csv, or researched) and the
+    signals `discover --early-stage` found for them, newest first."""
     rows = conn.execute(
         LATEST
         + """SELECT leads.*, latest.score, latest.verdict,
@@ -170,10 +174,17 @@ def leads(conn, *, status=""):
         FROM leads LEFT JOIN latest ON latest.domain = leads.domain
         ORDER BY leads.discovered_at DESC, leads.name"""
     ).fetchall()
+    signals = {}
+    for s in conn.execute("SELECT DISTINCT domain, kind, date, title, url FROM lead_signals"
+                          " ORDER BY date DESC, kind, title"):
+        shown = signals.setdefault(s["domain"], [])
+        if len(shown) < LEAD_SIGNALS_SHOWN:
+            shown.append({"kind": s["kind"], "date": s["date"], "title": s["title"], "url": s["url"]})
     items = []
     for r in rows:
         d = dict(r)
         d["status"] = "researched" if d["researched"] else "queued" if d["in_companies"] else "new"
+        d["signals"] = signals.get(d["domain"], [])
         items.append(d)
     counts = {s: sum(i["status"] == s for i in items) for s in ("new", "queued", "researched")}
     if status in counts:

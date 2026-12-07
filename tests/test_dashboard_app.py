@@ -221,6 +221,22 @@ def test_leads_can_be_added_to_companies_csv(tmp_path):
     assert c.post("/leads/queue", data={}).status_code == 400
 
 
+def test_a_lead_shows_what_an_early_stage_discover_found_with_safe_links(tmp_path):
+    (tmp_path / "discovered.csv").write_text("discovered_at,name,domain,why,focus\n"
+                                             "2026-01-02T08:00:00,Ledgerly,ledgerly.io,\"Seed, 30 people\",\n")
+    (tmp_path / "discover_state.json").write_text(json.dumps({"posts": {}, "companies": {"11": {
+        "name": "Ledgerly", "domain": "ledgerly.io", "status": "kept", "facts": {}, "signals": [
+            {"kind": "post", "date": "2026-01-03", "title": "LinkedIn post by <b>Jane</b>",
+             "url": "https://www.linkedin.com/posts/jane-1"},
+            {"kind": "web", "date": "", "title": "x.com: hiring", "url": "javascript:alert(1)"}]}}}))
+
+    page = make_client(create_app(tmp_path)).get("/leads").text
+
+    assert ('<a class="link" href="https://www.linkedin.com/posts/jane-1" target="_blank" rel="noopener noreferrer">'
+            "LinkedIn post by &lt;b&gt;Jane&lt;/b&gt;</a>") in page
+    assert "x.com: hiring" in page and "javascript:" not in page
+
+
 def test_a_corrupt_watch_state_or_csv_is_reported_without_taking_down_the_pages(root):
     """Every request ingests first, so one unreadable file used to 500 every page."""
     (root / "watch_state.json").write_text('{"acme": {"j1": {"title": "x", "first_seen": "2026-01-01T10:00:00"')
@@ -362,13 +378,14 @@ def test_every_action_of_the_owner_reaches_posthog_as_an_event_that_names_nothin
     assert c.post(page + "/me", data={"me": "2"}).status_code == 204
     assert c.post("/runs/preview", data={"kind": "discover", "focus": "PRIVATE-FOCUS"}).status_code == 200  # starts nothing
     # A job says how it was started, from a button or the schedule: a run its mode and whether it asks Fiber, a discover
-    # whether it has a focus (never the focus) and its limit, a check whether it is a dry run.
+    # whether it has a focus (never the focus), its limit and whether it is early-stage, a check whether it is a dry run.
     (root / "outlook_token.json").write_text("{}")  # Check email starts only after the Outlook sign-in
     for started in ({"kind": "run", "mode": "deliver", "fiber": "1"},
                     {"kind": "run", "mode": "research_only", "domains": ["delta.ai"]},
                     {"kind": "run"},
                     {"kind": "discover", "focus": "PRIVATE-FOCUS", "limit": "7"},
                     {"kind": "discover"},
+                    {"kind": "discover", "focus": "PRIVATE-FOCUS", "early_stage": "1"},
                     {"kind": "monitor", "dry_run": "1"},
                     {"kind": "mail"},
                     {"kind": "followup", "dry_run": "1"},
@@ -421,8 +438,12 @@ def test_every_action_of_the_owner_reaches_posthog_as_an_event_that_names_nothin
         ("hunt_run_started", {"kind": "run", "trigger": "button", "mode": "deliver", "fiber": True}),
         ("hunt_run_started", {"kind": "run", "trigger": "button", "mode": "research_only", "fiber": False}),
         ("hunt_run_started", {"kind": "run", "trigger": "button", "mode": "dry_run", "fiber": False}),
-        ("hunt_run_started", {"kind": "discover", "trigger": "button", "has_focus": True, "limit": 7}),
-        ("hunt_run_started", {"kind": "discover", "trigger": "button", "has_focus": False, "limit": 15}),
+        ("hunt_run_started", {"kind": "discover", "trigger": "button", "has_focus": True, "limit": 7,
+                              "early_stage": False}),
+        ("hunt_run_started", {"kind": "discover", "trigger": "button", "has_focus": False, "limit": 15,
+                              "early_stage": False}),
+        ("hunt_run_started", {"kind": "discover", "trigger": "button", "has_focus": True, "limit": 15,
+                              "early_stage": True}),
         ("hunt_run_started", {"kind": "monitor", "trigger": "button", "dry_run": True}),
         ("hunt_run_started", {"kind": "mail", "trigger": "button", "dry_run": False}),
         ("hunt_run_started", {"kind": "followup", "trigger": "button", "dry_run": True}),
@@ -437,7 +458,8 @@ def test_every_action_of_the_owner_reaches_posthog_as_an_event_that_names_nothin
         ("hunt_run_started", {"kind": "monitor_sync", "trigger": "button"}),
         ("monitors_removed", {"monitor_count": 1}),
         ("hunt_run_started", {"kind": "monitor_sync", "trigger": "button"}),
-        ("hunt_run_started", {"kind": "discover", "trigger": "schedule", "has_focus": True, "limit": 9}),
+        ("hunt_run_started", {"kind": "discover", "trigger": "schedule", "has_focus": True, "limit": 9,
+                              "early_stage": False}),
         ("hunt_run_started", {"kind": "news", "trigger": "button", "dry_run": False}),
         ("hunt_run_cancelled", {}),
     ]

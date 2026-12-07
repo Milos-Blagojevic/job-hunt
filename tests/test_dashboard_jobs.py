@@ -171,6 +171,22 @@ def test_discover_focus_cannot_pass_hunt_options(root, app):
     assert job["args"] == ["discover", "--limit", "15", "fintech"]
 
 
+def test_an_early_stage_discover_passes_its_flag_before_the_focus_and_names_its_costs(root, app):
+    c = client(app)
+    assert 'name="early_stage" value="1"' in c.get("/runs").text
+
+    preview = c.post("/runs/preview", data={"kind": "discover", "focus": "fintech", "early_stage": "1"}).text
+    assert "python hunt.py discover --early-stage --limit 15 fintech" in preview
+    assert "Crustdata: at most [early_stage].max_credits credits a run" in preview
+    assert "discover_state.json" in preview and "Needs CRUSTDATA_API_KEY." in preview
+    assert '<input type="hidden" name="early_stage" value="1">' in preview  # what Start submits again
+    assert "Crustdata" not in c.post("/runs/preview", data={"kind": "discover"}).text
+
+    job = finished(root, started_job_id(c.post("/runs", data={"kind": "discover", "focus": "fintech",
+                                                               "early_stage": "1"})))
+    assert (job["status"], job["args"]) == ("succeeded", ["discover", "--early-stage", "--limit", "15", "fintech"])
+
+
 def test_email_check_needs_the_outlook_sign_in_and_names_what_claude_sees(root, app):
     c = client(app)
     assert "Sign in to Outlook first" in c.post("/runs/preview", data={"kind": "mail"}).text

@@ -206,6 +206,37 @@ def test_corrupt_watch_state_and_csvs_are_skipped_and_reported(tmp_path, conn):
     assert [(i["domain"], i["status"]) for i in queries.leads(conn)["items"]] == [("delta.ai", "queued")]
 
 
+def test_early_stage_signals_show_under_their_lead_and_a_corrupt_state_file_is_only_a_problem(tmp_path, conn):
+    (tmp_path / "discovered.csv").write_text("discovered_at,name,domain,why,focus\n"
+                                             "2026-01-02T08:00:00,Ledgerly,ledgerly.io,\"Seed, 30 people\",\n")
+    signals = [
+        {"kind": "posting", "date": "2026-01-01", "title": "Posting: Founding Data Engineer",
+         "url": "https://www.linkedin.com/jobs/view/1", "strong": True},
+        {"kind": "post", "date": "2026-01-03", "title": "LinkedIn post by Jane", "url": "javascript:alert(1)"},
+        {"kind": "funding", "date": "", "title": "Raised Seed $4.0M", "url": ""},
+    ]
+    state = {"posts": {}, "companies": {
+        "11": {"name": "Ledgerly", "domain": "www.Ledgerly.io", "status": "kept", "facts": {}, "signals": signals},
+        "12": {"name": "No site", "domain": "", "status": "pending", "facts": {},
+               "signals": [{"kind": "post", "date": "", "title": "x", "url": ""}]}}}
+    (tmp_path / "discover_state.json").write_text(json.dumps(state))
+
+    ingest.ingest(conn, tmp_path)
+
+    (lead,) = queries.leads(conn)["items"]
+    assert [(s["date"], s["title"], s["url"]) for s in lead["signals"]] == [
+        ("2026-01-03", "LinkedIn post by Jane", ""),  # not an http(s) link: no link at all
+        ("2026-01-01", "Posting: Founding Data Engineer", "https://www.linkedin.com/jobs/view/1"),
+        ("", "Raised Seed $4.0M", ""),
+    ]
+    assert queries.problems(conn) == []
+
+    (tmp_path / "discover_state.json").write_text(json.dumps({"companies": [1]}))
+    ingest.ingest(conn, tmp_path)
+    assert [p.split(":")[0] for p in queries.problems(conn)] == ["discover_state.json"]
+    assert [(i["domain"], i["signals"]) for i in queries.leads(conn)["items"]] == [("ledgerly.io", [])]
+
+
 def test_application_kits_are_ingested_and_one_that_cannot_be_read_is_skipped_and_reported(tmp_path, conn):
     two_runs(tmp_path)
     write_kit(tmp_path, "acme.com", title=ACME_ROLE[0], url=ACME_ROLE[1])
