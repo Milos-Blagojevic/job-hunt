@@ -10,7 +10,7 @@
     {% endfor %}
   </nav>
 </div>
-<p class="muted small">Companies suggested by <code>hunt.py discover</code>. "Why" is Exa's unverified claim; only a run researches and scores a company. Select some to research and score them now, or add them to <code>companies.csv</code> so every full run (including scheduled ones) covers them.</p>
+<p class="muted small">Companies suggested by <code>hunt.py discover</code>. "Why" is Exa's unverified claim; for <code>discover --early-stage</code> it is what Crustdata says of the company (round, people, how many work in data) and its signals. Under it, any company <code>discover --early-stage</code> came across lists the postings, posts and rounds it found, with their links, also when another discover suggested it first. Only a run researches and scores a company. Select some to research and score them now, or add them to <code>companies.csv</code> so every full run (including scheduled ones) covers them.</p>
 
 {% if items %}
 <form id="lead-form" hx-post="/runs/preview" hx-target="#panel">
@@ -32,7 +32,15 @@
         <div class="strong">{{ l.name }}</div>
         <a class="muted small" href="https://{{ l.domain }}" target="_blank" rel="noopener">{{ l.domain }}</a>
       </td>
-      <td class="why">{{ l.why }}</td>
+      <td class="why">{{ l.why }}
+        {% if l.signals %}
+        <ul class="plain signals small">
+          {% for s in l.signals %}
+          <li>{% if s.date %}<span class="muted nowrap">{{ s.date }}</span> {% endif %}{% if s.url.startswith('https://') or s.url.startswith('http://') %}<a class="link" href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </td>
       <td class="muted">{{ l.focus or '—' }}</td>
       <td class="muted nowrap">{{ l.discovered_at | ago }}</td>
       <td class="nowrap">
@@ -61,7 +69,7 @@
 {% else %}
 <div class="empty">
   <h2>No leads</h2>
-  <p>{% if status %}No leads with this status.{% else %}Run <code>python hunt.py discover</code> to fill <code>discovered.csv</code>.{% endif %}</p>
+  <p>{% if status %}No leads with this status.{% else %}Run <code>python hunt.py discover</code> (or <code>discover --early-stage</code>) to fill <code>discovered.csv</code>.{% endif %}</p>
 </div>
 {% endif %}
 {% endblock %}

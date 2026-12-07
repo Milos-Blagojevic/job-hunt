@@ -10,6 +10,7 @@ companies.csv
 out/
 cv.md
 discovered.csv
+discover_state.json*
 watch_state.json*
 watch.log
 monitor_state.json*

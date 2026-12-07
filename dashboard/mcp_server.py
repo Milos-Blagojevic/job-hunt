@@ -421,7 +421,8 @@ def build(root, runner, connection, report_started):
     @tool(READ)
     def preview_job(kind: Literal[JOB_KINDS], mode: Literal[tuple(jobs.RUN_MODES)] = "dry_run", fiber: bool = False,
                     domains: list[str] | None = None, focus: str = "", limit: int = 15, dry_run: bool = False,
-                    interview_id: str = "", name: str = "", domain: str = "", current_domain: str = "") -> dict:
+                    early_stage: bool = False, interview_id: str = "", name: str = "", domain: str = "",
+                    current_domain: str = "") -> dict:
         """Checks a job and says what it would do, without starting it: the hunt.py command, the estimated cost and
         the side effects (Telegram messages, files written, what is sent to Claude), and a token that `start_job`
         takes within 15 minutes. Show the user all of it before starting.
@@ -429,7 +430,9 @@ def build(root, runner, connection, report_started):
         - run: research and score companies. `mode`: dry_run (no Telegram), deliver (sends the notification to
           Telegram) or research_only (no Claude); `fiber` also asks Fiber's jobs database (paid per company);
           `domains` limits it to those companies (leads or researched ones), else every company in companies.csv.
-        - discover: suggest new companies; `focus` (optional) and `limit` (1-50).
+        - discover: suggest new companies; `focus` (optional) and `limit` (1-50). `early_stage` instead finds
+          early-stage companies with no data team or a small one, from data-role postings, LinkedIn and web posts
+          and recent funding (Crustdata credits, one Exa search; takes minutes).
         - mail, news, monitor: check email, make the news digest, read the new postings the job boards and the Exa
           monitors found; `dry_run` prints instead of sending to Telegram and saving state.
         - followup: list the applications without a reply for 8 days, each once, with whether its posting is still
@@ -453,7 +456,8 @@ def build(root, runner, connection, report_started):
             "remove_monitors": {"domains": domains or []},
         }.get(kind) or {
             "kind": kind, "mode": mode, "fiber": "1" if fiber else "", "domains": domains or [], "focus": focus,
-            "limit": str(limit), "dry_run": "1" if dry_run else "", "interview": interview_id, "domain": domain}
+            "limit": str(limit), "dry_run": "1" if dry_run else "", "early_stage": "1" if early_stage else "",
+            "interview": interview_id, "domain": domain}
         with connection() as conn:
             spec = spec_for(conn, kind, fields)
         token = secrets.token_urlsafe(16)

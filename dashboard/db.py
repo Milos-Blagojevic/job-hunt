@@ -2,7 +2,8 @@
 
 Two kinds of tables:
 - Derived (DERIVED_TABLES): copies of the pipeline files (out/, discovered.csv, watch_state.json, companies.csv,
-  interviews/, mail/, kits/), rebuilt by `ingest`. A schema change bumps SCHEMA_VERSION, which drops and recreates them.
+  discover_state.json, interviews/, mail/, kits/), rebuilt by `ingest`. A schema change bumps SCHEMA_VERSION, which
+  drops and recreates them.
 - User (tracking, side_projects, jobs, mail_decisions, mail_applications): the owner's statuses, notes, side
   projects, dashboard-started jobs, answers to email suggestions and the applications added from them. They cannot
   be rebuilt, so they are never dropped; change them only by appending to USER_MIGRATIONS.
@@ -12,9 +13,10 @@ import sqlite3
 from pathlib import Path
 
 DB_FILE = "hunt.db"
-SCHEMA_VERSION = 8  # 8: the kits table (application kits, kits/<domain>.json); a rollback to 7 leaves it unread
+SCHEMA_VERSION = 9  # 9: lead_signals (what discover --early-stage found); a rollback to 8 leaves it unread
 
-DERIVED_TABLES = ("runs", "results", "roles", "watch_postings", "leads", "interviews", "mail_updates", "kits", "meta")
+DERIVED_TABLES = ("runs", "results", "roles", "watch_postings", "leads", "lead_signals", "interviews", "mail_updates",
+                  "kits", "meta")
 
 # Applied in order, each once; the number applied is kept in user_schema. Never edit an applied entry.
 USER_MIGRATIONS = [
@@ -164,6 +166,13 @@ CREATE TABLE leads (
     focus TEXT,
     discovered_at TEXT,
     in_companies INTEGER NOT NULL -- listed in companies.csv, so the next run researches it
+);
+CREATE TABLE lead_signals (       -- discover_state.json: what discover --early-stage found about a company
+    domain TEXT NOT NULL,         -- normalised, as leads.domain
+    kind TEXT NOT NULL,           -- posting | post (LinkedIn) | web | funding
+    date TEXT NOT NULL,           -- YYYY-MM-DD, or '' when unknown
+    title TEXT NOT NULL,
+    url TEXT NOT NULL             -- an http(s) link, or ''
 );
 CREATE TABLE interviews (
     id TEXT PRIMARY KEY,          -- interviews/<id>/

@@ -39,3 +39,22 @@ topics = [
   "growth engineering",
   "analytics engineering",
 ]
+
+[early_stage]
+# `python hunt.py discover --early-stage`: early-stage companies with no data team or a small one, found through
+# data-role postings, LinkedIn posts, posts on X, Hacker News, Reddit and YC's job pages, and recent funding
+# (Crustdata credits, plus one Exa search). Every key is optional; these are the defaults. See pipeline/README.md,
+# Early-stage discovery.
+# headcount = [5, 250]        # employees
+# rounds = ["pre_seed", "seed", "angel", "series_a", "series_b"]   # latest round; a company with no known round is kept
+# max_data_team = 3           # people in data roles now; more means the team already exists
+# countries = []              # full English names, e.g. ["Germany", "Netherlands"]: where the company is based (or,
+#                             # for a posting, where the job is); empty: anywhere
+# days = 60                   # postings from the last N days
+# post_days = 180             # posts from the last N days (Crustdata indexes LinkedIn posts weeks late)
+# funded_months = 6           # "recently raised": a round in the last N months
+# max_posts = 30              # new LinkedIn posts read a run, 0.5 credits each
+# max_funded = 15             # recently funded companies read a run, about 0.8 credits each
+# max_credits = 60            # Crustdata credits a run may spend; it stops paying for checks beyond this
+# exclude_industries = [...]  # LinkedIn industries never suggested (default: recruiters, consultancies, non-profits,
+#                             # universities and government; see pipeline/early_stage.py, EXCLUDED_INDUSTRIES)

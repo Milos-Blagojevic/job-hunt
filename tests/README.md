@@ -9,6 +9,7 @@ The test suite, flat in this folder. It needs no keys and makes no network calls
 | `test_*.py` | Tests, one file per module or feature |
 | `exa_mock.py` | The Exa API mock |
 | `jev_mock.py` | The TypeSafe (Jev) API mock |
+| `crustdata_mock.py` | The Crustdata API mock: searches, identify and the balance, with `X-Credits-Used` priced per result |
 | `posthog_mock.py` | The PostHog ingestion mock: events and log records |
 | `dashboard_data.py` | Writes pipeline files to a temporary directory for dashboard tests |
 
@@ -19,7 +20,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Tests need no keys and make no network calls. Every HTTP request made through `requests` is intercepted with [`responses`](https://github.com/getsentry/responses); a request without a registered mock fails the test. Exa is mocked at the HTTP level with payloads in Exa's wire format (`tests/exa_mock.py`, which also holds an in-memory fake of Exa's Monitors API), so the real `exa-py` SDK builds the requests and parses the responses. Job boards' public feeds (`tests/boards_mock.py`, each in its wire format), posting pages, Telegram, Microsoft Graph and the Gmail API are mocked the same way, and TypeSafe in its wire format (`tests/jev_mock.py`); Claude is replaced by a fake client, and the chat bot's model by a scripted Pydantic AI `FunctionModel`. Dashboard tests write pipeline files to a temporary directory (`tests/dashboard_data.py`) and call the app in-process with FastAPI's `TestClient`; job and chat-bot tests replace `hunt.py` with a small stub script, so no paid command runs.
+Tests need no keys and make no network calls. Every HTTP request made through `requests` is intercepted with [`responses`](https://github.com/getsentry/responses); a request without a registered mock fails the test. Exa is mocked at the HTTP level with payloads in Exa's wire format (`tests/exa_mock.py`, which also holds an in-memory fake of Exa's Monitors API), so the real `exa-py` SDK builds the requests and parses the responses. Job boards' public feeds (`tests/boards_mock.py`, each in its wire format), posting pages, Telegram, Microsoft Graph and the Gmail API are mocked the same way, and TypeSafe (`tests/jev_mock.py`) and Crustdata (`tests/crustdata_mock.py`) in their wire formats; Claude is replaced by a fake client, and the chat bot's model by a scripted Pydantic AI `FunctionModel`. Dashboard tests write pipeline files to a temporary directory (`tests/dashboard_data.py`) and call the app in-process with FastAPI's `TestClient`; job and chat-bot tests replace `hunt.py` with a small stub script, so no paid command runs.
 
 PostHog is off in every test unless the test asks for the `posthog_api` fixture, which turns it on against `tests/posthog_mock.py` (capture v1's `/i/v1/analytics/events` and `/i/v1/ai/events` endpoints and the OTLP logs endpoint in their wire formats) and returns what was sent: `posthog_api.events()` and `posthog_api.records()`. A test of something that reports to PostHog checks there that none of the text it handled was sent.
 

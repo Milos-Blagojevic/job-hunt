@@ -38,6 +38,14 @@ JEV_RUN_ESTIMATE = ("Jev (when TYPESAFE_API_KEY is set): under $0.001 per compan
                     "companies whose roles all fail the screen skip Claude.")
 # pipeline/README.md: discovery runs 6 searches, "roughly $0.15-0.20 for --limit 20".
 DISCOVER_ESTIMATE = "Exa: roughly $0.15–0.20 (one search per target role plus one deep search; pipeline/README.md)"
+# pipeline/README.md, Early-stage discovery: what each search and check costs, and the per-run cap.
+EARLY_STAGE_ESTIMATE = [
+    "Crustdata: at most [early_stage].max_credits credits a run (60 unless profile.toml says otherwise): LinkedIn "
+    "posts 0.5 each (30 new ones at most), postings 0.03 each, about 0.8 per company found by funding or checked "
+    "for its size and round, 0.13 per company whose data team is counted.",
+    "Exa: one web search, about $0.01–0.03 (skipped without EXA_API_KEY).",
+    "Takes a few minutes: Crustdata's starter tier answers 5 searches a minute, one per company checked.",
+]
 MAX_DISCOVER_LIMIT = 50
 # pipeline/README.md, Role search: what one company's Fiber search cost in the first runs.
 FIBER_DOLLARS_PER_COMPANY = (0.09, 0.40)
@@ -135,11 +143,19 @@ def build(conn, root, form):
             raise ValueError("limit must be a number") from None
         if not 1 <= limit <= MAX_DISCOVER_LIMIT:
             raise ValueError(f"limit must be between 1 and {MAX_DISCOVER_LIMIT}")
-        args = ["discover", "--limit", str(limit)] + ([focus] if focus else [])  # options first: focus is positional
-        label = f"Discover{f' “{focus}”' if focus else ''} (limit {limit})"
-        return Spec("discover", args, label, {"kind": kind, "focus": focus, "limit": str(limit)},
-                    estimate=[DISCOVER_ESTIMATE], warnings=["Appends new companies to discovered.csv."],
-                    options={"has_focus": bool(focus), "limit": limit})
+        early = form.get("early_stage") == "1"
+        args = (["discover"] + (["--early-stage"] if early else []) + ["--limit", str(limit)]
+                + ([focus] if focus else []))  # options first: focus is positional
+        label = f"Discover{' early-stage' if early else ''}{f' “{focus}”' if focus else ''} (limit {limit})"
+        warnings = ["Appends new companies to discovered.csv."]
+        if early:
+            warnings = ["Appends new companies to discovered.csv, and records the posts it read and the companies it "
+                        "checked in discover_state.json, so that none is paid for twice.",
+                        "Needs CRUSTDATA_API_KEY."]
+        return Spec("discover", args, label,
+                    {"kind": kind, "focus": focus, "limit": str(limit), "early_stage": "1" if early else ""},
+                    estimate=EARLY_STAGE_ESTIMATE if early else [DISCOVER_ESTIMATE], warnings=warnings,
+                    options={"has_focus": bool(focus), "limit": limit, "early_stage": early})
     if kind == "mail":
         if not (Path(root) / outlook.TOKEN_FILE).exists():
             raise ValueError("Sign in to Outlook first: run `python hunt.py outlook-login` in the data folder "

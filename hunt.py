@@ -1,6 +1,7 @@
 """Job-hunt pipeline: research companies with Exa, score fit with Claude, deliver via Telegram.
 
     python hunt.py discover [focus]          # suggest companies (name,domain) to research
+    python hunt.py discover --early-stage    # early-stage companies with no data team yet (Crustdata, one Exa search)
     python hunt.py run [--dry-run]           # research + score + deliver for companies.csv
     python hunt.py run --research-only       # Exa research only (no Claude, no Telegram)
     python hunt.py run --fiber               # also take open roles from Fiber's jobs database (paid agent runs)
@@ -33,10 +34,10 @@ from pathlib import Path
 
 import logfire
 
-from clients import boards, exa_client, jev, posthog_client, telegram
+from clients import boards, crustdata, exa_client, jev, posthog_client, telegram
 from inbox import chat, followup, gmail, mail, mail_labels, outlook
 from interview import coaching, interviews
-from pipeline import kit, monitor, news, research, runs, scoring
+from pipeline import early_stage, kit, monitor, news, research, runs, scoring
 
 logger = logging.getLogger("hunt")
 WORKERS = 4
@@ -328,16 +329,22 @@ def cmd_run(args):
 HISTORY_FIELDS = ["discovered_at", "name", "domain", "why", "focus"]
 
 
+def history_domains(path):
+    """The normalised domains of the history CSV (discovered.csv); none when it does not exist yet."""
+    path = Path(path)
+    if not path.exists():
+        return set()
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return {runs.normalize_domain(row["domain"]) for row in csv.DictReader(f) if row.get("domain")}
+
+
 def append_history(path, discovered, focus, *, limit=None):
     """Append (name, domain, why) rows whose domain is not yet in the history CSV.
 
     Duplicates within `discovered` are dropped; at most `limit` new rows are kept. Returns the new rows.
     """
     path = Path(path)
-    seen = set()
-    if path.exists():
-        with open(path, newline="", encoding="utf-8-sig") as f:
-            seen = {row["domain"] for row in csv.DictReader(f)}
+    seen = history_domains(path)
     new = []
     for name, domain, why in discovered:
         if limit is not None and len(new) >= limit:
@@ -440,6 +447,8 @@ def _run_date(run_dir):
 
 
 def cmd_discover(args):
+    if args.early_stage:
+        return discover_early_stage(args)
     _require_exa()
     profile = load_profile(args.profile)
     queries = discovery_queries(profile, args.focus)
@@ -478,6 +487,41 @@ def cmd_discover(args):
         args.history,
         args.limit,
     )
+    return 0
+
+
+def discover_early_stage(args):
+    """`discover --early-stage`: pipeline/early_stage.py finds and checks the companies; new ones are appended to the
+    history CSV and printed as name,domain,why rows, like discover's."""
+    _require_crustdata()
+    profile = load_profile(args.profile)
+    try:
+        config = early_stage.load_config(profile)
+    except ValueError as exc:
+        sys.exit(f"{args.profile}: {exc}")
+    try:
+        state = early_stage.load_state(args.state)
+    except (OSError, ValueError) as exc:  # read as empty, it would buy every post and check again
+        sys.exit(f"{args.state} cannot be read ({type(exc).__name__}: {exc}); fix or move it first")
+    skip = history_domains(args.history) | {
+        runs.normalize_domain(d) for d in profile["search"].get("exclude_domains", [])}
+    left = crustdata.balance()
+    logger.info("Crustdata: %s credits left; this run spends at most %g ([early_stage].max_credits)",
+                "unknown" if left is None else f"{left:.2f}", config.max_credits)
+    try:
+        leads = early_stage.discover(profile, config, state, focus=args.focus, limit=args.limit, skip_domains=skip)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    finally:  # what was paid for is kept, whatever happens after
+        early_stage.save_state(args.state, state)
+    new = append_history(args.history, [(lead.name, lead.domain, lead.why) for lead in leads], args.focus,
+                         limit=args.limit)
+    writer = csv.writer(sys.stdout)
+    for row in new:
+        writer.writerow(row)
+    exa = exa_client.cost_summary()
+    logger.info("%d new saved to %s (limit %d). %s%s", len(new), args.history, args.limit, crustdata.summary_line(),
+                f" | Exa: {exa['requests']} requests, ${exa['dollars']:.4f}" if exa["requests"] else "")
     return 0
 
 
@@ -866,6 +910,11 @@ def _require_exa():
         sys.exit("EXA_API_KEY is not set. Add it to .env.")
 
 
+def _require_crustdata():
+    if not crustdata.configured():
+        sys.exit("CRUSTDATA_API_KEY is not set. Add it to .env (a key from https://crustdata.com).")
+
+
 def fetch_posting(url):
     """Posting text from Exa (about $0.001), or "" when it cannot be fetched."""
     try:
@@ -1057,6 +1106,12 @@ def main():
     discover.add_argument("focus", nargs="?", default="", help="optional extra focus, e.g. 'fintech'")
     discover.add_argument("--limit", type=int, default=15)
     discover.add_argument("--history", default="discovered.csv", help="CSV log of every discovered company")
+    discover.add_argument("--early-stage", action="store_true",
+                          help="early-stage companies with no data team or a small one, from data-role postings, "
+                               "LinkedIn posts, web posts and recent funding (Crustdata credits, one Exa search); "
+                               "see [early_stage] in profile.example.toml")
+    discover.add_argument("--state", default=early_stage.STATE,
+                          help="with --early-stage: JSON file of the posts read and the companies checked")
     discover.set_defaults(func=cmd_discover)
 
     send = sub.add_parser("send", help="send a saved run's short notification to Telegram (no new research or scoring)")

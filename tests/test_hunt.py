@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import boards_mock
+import crustdata_mock
 import hunt
 from clients import jev
 from dashboard_data import INTERVIEW_TURNS, PREP, review_fields, wispr, write_interview
@@ -87,7 +88,8 @@ def discovery_exa(exa, *, deep):
 
 
 def discover(limit, capsys):
-    args = argparse.Namespace(profile="profile.toml", focus="fintech", limit=limit, history="discovered.csv")
+    args = argparse.Namespace(profile="profile.toml", focus="fintech", limit=limit, history="discovered.csv",
+                              early_stage=False)
     assert hunt.cmd_discover(args) == 0
     return list(csv.reader(capsys.readouterr().out.splitlines()))
 
@@ -118,6 +120,58 @@ def test_discover_exits_when_every_query_fails(exa, workdir, capsys):
     with pytest.raises(SystemExit, match="All discovery searches failed"):
         discover(5, capsys)
     assert not (workdir / "discovered.csv").exists()
+
+
+def early_stage_world(crustdata_api, exa):
+    """Crustdata finds Ledgerly through a founding data engineer posting (no one in data: kept) and Mine (the
+    profile's excluded domain) through a data analyst posting; the web search finds nothing."""
+    crustdata_api.on("/job/search", lambda body: {"total_count": 2, "job_listings": [
+        crustdata_mock.job(11, "Ledgerly", "ledgerly.io", "Founding Data Engineer"),
+        crustdata_mock.job(12, "Mine", "mine.com", "Data Analyst")]
+        if body["limit"] and "job_details.title" in json.dumps(body["filters"]) else []})
+    crustdata_api.on("/person/search", crustdata_mock.people(0))
+    exa.on_search(structured_response({"companies": []}))
+
+
+def early(capsys, **overrides):
+    args = argparse.Namespace(**{"profile": "profile.toml", "focus": "", "limit": 5, "history": "discovered.csv",
+                                 "early_stage": True, "state": "discover_state.json", **overrides})
+    assert hunt.cmd_discover(args) == 0
+    return list(csv.reader(capsys.readouterr().out.splitlines()))
+
+
+def test_discover_early_stage_lists_the_kept_companies_and_keeps_what_it_paid_for(crustdata_api, exa, workdir,
+                                                                                  capsys):
+    early_stage_world(crustdata_api, exa)
+
+    first = early(capsys, focus="fintech")
+
+    assert [row[:2] for row in first] == [["Ledgerly", "ledgerly.io"]]
+    assert "no one in data roles" in first[0][2] and "Posting: Founding Data Engineer" in first[0][2]
+    with open(workdir / "discovered.csv", newline="") as f:
+        assert [(r["domain"], r["focus"]) for r in csv.DictReader(f)] == [("ledgerly.io", "fintech")]
+    companies = json.loads((workdir / "discover_state.json").read_text())["companies"]
+    assert companies["11"]["status"] == "kept"
+    assert companies["12"]["reason"] == "already in discovered.csv or excluded"  # [search].exclude_domains
+    paid = len(crustdata_api.requests)
+
+    assert early(capsys) == []  # Ledgerly is in discovered.csv now
+    assert "/person/search" not in [path for path, _ in crustdata_api.requests[paid:]]  # nothing checked twice
+
+
+def test_discover_early_stage_checks_its_key_profile_and_state_before_any_paid_call(http, workdir, monkeypatch,
+                                                                                    capsys):
+    with pytest.raises(SystemExit, match="CRUSTDATA_API_KEY is not set"):
+        early(capsys)
+    monkeypatch.setenv("CRUSTDATA_API_KEY", "test-crustdata-key")
+    (workdir / "discover_state.json").write_text("[]")
+    with pytest.raises(SystemExit, match="discover_state.json cannot be read"):
+        early(capsys)
+    (workdir / "profile.toml").write_text(PROFILE_TOML + "\n[early_stage]\nmax_posts = 9999\n")
+    with pytest.raises(SystemExit, match=r"profile.toml: \[early_stage\].max_posts"):
+        early(capsys)
+    assert len(http.calls) == 0
+    assert (workdir / "discover_state.json").read_text() == "[]"  # never overwritten with an empty state
 
 
 # run --------------------------------------------------------------------------------------------
@@ -379,7 +433,8 @@ def test_discover_and_news_check_the_exa_key_before_any_paid_call(http, workdir,
     (workdir / "profile.toml").write_text(PROFILE_TOML + '\n[news]\ntopics = ["dbt releases"]\n')
 
     with pytest.raises(SystemExit, match="EXA_API_KEY is not set"):
-        hunt.cmd_discover(argparse.Namespace(profile="profile.toml", focus="fintech", limit=2, history="discovered.csv"))
+        hunt.cmd_discover(argparse.Namespace(profile="profile.toml", focus="fintech", limit=2, history="discovered.csv",
+                                             early_stage=False))
     with pytest.raises(SystemExit, match="EXA_API_KEY is not set"):
         hunt.cmd_news(argparse.Namespace(profile="profile.toml", dry_run=True, state="news_state.json", days=7))
     assert len(http.calls) == 0
@@ -596,6 +651,29 @@ def test_posthog_gets_a_command_and_its_model_calls_and_nothing_they_read_or_wro
     assert len({p["$ai_session_id"] for p in calls.values()}) == 1 and all(p["service"] == "hunt" for p in calls.values())
     told = json.dumps([events, posthog_api.records()])
     for private in ("Acme", "acme", "Beta", "Analytics Engineer", "dbt", "Snowflake", "Belgrade", "remote"):
+        assert private not in told
+
+
+def test_posthog_hears_an_early_stage_discover_and_nothing_it_found(crustdata_api, exa, workdir, monkeypatch,
+                                                                    posthog_api, capsys):
+    """Crustdata is no model: the command's records and Exa's web search are all PostHog hears."""
+    early_stage_world(crustdata_api, exa)
+    monkeypatch.setattr("sys.argv", ["hunt.py", "discover", "--early-stage", "fintech"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        hunt.main()
+
+    assert exit_info.value.code == 0 and "ledgerly.io" in capsys.readouterr().out
+    started, ended = posthog_api.records()
+    assert started == {"name": "hunt_command_started", "level": "INFO", "service": "hunt", "command": "discover"}
+    assert ended.pop("seconds") >= 0
+    assert ended == {"name": "hunt_command_finished", "level": "INFO", "service": "hunt", "command": "discover",
+                     "exit_code": 0}
+    events = posthog_api.events()
+    assert [(e["event"], e["properties"]["$ai_provider"], e["properties"]["$ai_model"]) for e in events] == [
+        ("$ai_generation", "exa", "search-auto")]
+    told = json.dumps([events, posthog_api.records()])
+    for private in ("Ledgerly", "ledgerly", "Founding Data Engineer", "fintech", "Mine", "mine.com", "linkedin"):
         assert private not in told
 
 

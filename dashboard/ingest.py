@@ -24,6 +24,9 @@ OUT_DIR = "out"
 DISCOVERED = "discovered.csv"
 COMPANIES = "companies.csv"
 WATCH_STATE = "watch_state.json"
+# pipeline/early_stage.py's STATE: that module loads the Crustdata and Exa clients, which the dashboard never imports.
+DISCOVER_STATE = "discover_state.json"
+SIGNAL_KINDS = ("posting", "post", "web", "funding")
 # What a corrupt or half-written source raises: bad JSON/CSV, a missing key or column, a wrong shape (AttributeError
 # when watch_state.json holds a list instead of a dict), a NUL byte in a CSV (csv.Error).
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error)
@@ -33,7 +36,7 @@ def signature(root):
     """Fingerprint (paths, sizes, mtimes) of every source file; changes whenever a run, discover or mail writes."""
     root = Path(root)
     files = [p for d in runs.run_dirs(root / OUT_DIR) for p in sorted(d.glob("*.json"))]
-    files += [root / name for name in (DISCOVERED, COMPANIES, WATCH_STATE) if (root / name).exists()]
+    files += [root / name for name in (DISCOVERED, COMPANIES, WATCH_STATE, DISCOVER_STATE) if (root / name).exists()]
     files += [p for d in interviews.interview_dirs(root) for p in sorted(d.glob("*.json"))]
     files += mail.update_files(root)
     files += runs.kit_files(root)
@@ -88,6 +91,11 @@ def ingest(conn, root, sig=None):
         except UNREADABLE as exc:
             logger.warning("skipping %s: %s", DISCOVERED, exc)
             problems.append(f"{DISCOVERED}: {type(exc).__name__}: {exc}")
+        try:
+            _ingest_signals(conn, root / DISCOVER_STATE)
+        except UNREADABLE as exc:
+            logger.warning("skipping %s: %s", DISCOVER_STATE, exc)
+            problems.append(f"{DISCOVER_STATE}: {type(exc).__name__}: {exc}")
         for path in interviews.interview_dirs(root):
             try:
                 _ingest_interview(conn, path)
@@ -112,6 +120,24 @@ def ingest(conn, root, sig=None):
             "problems": json.dumps(problems),
         }
         conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", meta.items())
+
+
+def _ingest_signals(conn, path):
+    """The signals `discover --early-stage` found for each company (discover_state.json), by its normalised domain:
+    what the Leads page lists under a lead's Why. Read in full first, so a file in another shape is one problem
+    and no half of it shows. A link that is not http(s) is dropped: the dashboard puts it in an href."""
+    if not path.exists():
+        return
+    companies = json.loads(path.read_text(encoding="utf-8"))["companies"]
+    rows = []
+    for entry in companies.values():
+        domain = runs.normalize_domain(entry["domain"] or "")
+        for signal in entry["signals"] if domain else ():
+            kind, day, title, url = signal["kind"], signal.get("date") or "", signal["title"], signal.get("url") or ""
+            if kind not in SIGNAL_KINDS or not all(isinstance(v, str) for v in (day, title, url)):
+                raise ValueError("not what `discover --early-stage` writes")
+            rows.append((domain, kind, day, title, url if url.startswith(("https://", "http://")) else ""))
+    conn.executemany("INSERT INTO lead_signals VALUES (?, ?, ?, ?, ?)", rows)
 
 
 def _ingest_kit(conn, path):

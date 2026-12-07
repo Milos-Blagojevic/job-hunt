@@ -15,7 +15,7 @@ MONDAY = datetime(2026, 10, 12, 6, 59, 30)
 def test_parse_reads_lines_and_semicolons_and_skips_comments():
     entries = schedule.parse("# weekly discovery\n0 7 * * 1 discover \"b2b saas\" --limit 20; 30 7 * * * run\n\n0 */6 * * * monitor --dry-run")
     assert [e.form for e in entries] == [
-        {"kind": "discover", "focus": "b2b saas", "limit": "20"},
+        {"kind": "discover", "focus": "b2b saas", "limit": "20", "early_stage": ""},
         {"kind": "run", "mode": "deliver", "fiber": ""},
         {"kind": "monitor", "dry_run": "1"},
     ]
@@ -34,6 +34,10 @@ def test_parse_reads_lines_and_semicolons_and_skips_comments():
     daily, printed = schedule.parse("0 9 * * * followup; 30 9 * * 1 followup --dry-run")
     assert (daily.form, daily.hours, daily.minutes) == ({"kind": "followup", "dry_run": ""}, frozenset({9}), frozenset({0}))
     assert printed.form == {"kind": "followup", "dry_run": "1"}
+    early, late_flag = schedule.parse("0 6 * * 2 discover --early-stage --limit 10; 0 6 * * 3 discover fintech --early-stage")
+    assert early.form == {"kind": "discover", "focus": "", "limit": "10", "early_stage": "1"}
+    assert late_flag.form == {"kind": "discover", "focus": "fintech", "limit": "15", "early_stage": "1"}
+    assert jobs.build(None, None, early.form).args == ["discover", "--early-stage", "--limit", "10"]
 
 
 @pytest.mark.parametrize(
