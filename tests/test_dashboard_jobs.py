@@ -1,12 +1,14 @@
 import json
 import re
+import sqlite3
 import sys
+import threading
 import time
 
 import pytest
 
 from pipeline import runs
-from dashboard import db, jobs
+from dashboard import db, jobs, tracking
 from dashboard.app import create_app
 from dashboard_data import BASE_URL, client, fit, result, write_kit, write_run
 
@@ -483,6 +485,78 @@ def test_jobs_left_running_by_a_previous_process_are_marked_interrupted(root):
     conn = db.connect(root)
     assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "interrupted"
     conn.close()
+
+
+@pytest.mark.parametrize("action, form, slow", [
+    ("/runs", {"kind": "news", "dry_run": "1"}, (jobs.Runner, "start")),  # starting a job
+    ("/track", {"kind": "company", "ref": "acme.com", "notes": "Call Ana"}, (tracking, "update")),  # notes as you type
+])
+def test_an_action_waiting_on_hunt_db_holds_up_no_other_request(root, app, monkeypatch, action, form, slow):
+    """On Railway's volume a commit can wait seconds for the disk. Actions ran on the event loop, so one such wait
+    held up every other request, the polls of open pages included: starting a job froze the dashboard for up to 30 s."""
+    entered, release, released = threading.Event(), threading.Event(), []
+    owner, name = slow
+    original = getattr(owner, name)
+
+    def waits_on_the_disk(*args, **kwargs):
+        entered.set()
+        released.append(release.wait(5))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, waits_on_the_disk)
+    answered = {}
+    with client(app) as c:  # one event loop for every request, as uvicorn serves them
+        acting = threading.Thread(target=lambda: answered.update(response=c.post(action, data=form)))
+        acting.start()
+        assert entered.wait(5)
+        assert c.get("/").status_code == 200
+        assert c.get("/runs").status_code == 200
+        release.set()
+        acting.join(10)
+    assert released == [True], "the other requests waited for the action to finish"
+    assert answered["response"].status_code in (200, 204)
+
+
+def test_polling_a_running_job_copies_no_files_and_its_finished_page_shows_them(root, app, monkeypatch):
+    """The job page polls every second. A poll used to copy the pipeline's files again whenever one had changed (a
+    rebuild of every derived table), and a run writes a result file per company: on Railway's volume each rebuild held
+    hunt.db's write lock for seconds, for the whole run."""
+    monkeypatch.setenv("STUB_SLEEP", "2")
+    c = client(app)
+    job_id = started_job_id(c.post("/runs", data={"kind": "run", "mode": "dry_run"}))
+    write_run(root, "20260110-090000", [result("Zeta", "zeta.io", fit=fit(77, "apply", "Data Lead", "https://zeta.io/1"))])
+
+    assert 'hx-trigger="every 1s"' in c.get(f"/runs/jobs/{job_id}/log").text  # still running, still polled
+    conn = db.connect(root)
+    assert conn.execute("SELECT COUNT(*) FROM results WHERE domain = 'zeta.io'").fetchone()[0] == 0
+    conn.close()
+
+    finished(root, job_id)
+    assert c.get(f"/runs/jobs/{job_id}/log").headers["HX-Refresh"] == "true"  # the page reloads itself
+    page = c.get(f"/runs/jobs/{job_id}").text
+    assert "Saved run 20260110-090000" in page and "1 Apply" in page  # the saved run, copied on that reload
+
+
+def test_a_job_that_ends_while_hunt_db_is_locked_is_recorded_once_the_lock_is_released(root, app, monkeypatch):
+    """On Railway a write held hunt.db's lock past the busy timeout just as a job ended: its one status update failed
+    with "database is locked" and the job showed as running for good."""
+    monkeypatch.setattr(db, "BUSY_TIMEOUT", 0.1)
+    monkeypatch.setattr(jobs, "END_RETRY_SECONDS", 0.1)
+    monkeypatch.setenv("STUB_SLEEP", "0.3")
+    job_id = started_job_id(client(app).post("/runs", data={"kind": "news", "dry_run": "1"}))
+    writer = sqlite3.connect(root / db.DB_FILE)
+    writer.execute("BEGIN IMMEDIATE")  # another write, slow to commit
+    try:
+        time.sleep(1.5)  # the job ends meanwhile, and its first tries find the database locked
+        reader = sqlite3.connect(root / db.DB_FILE)  # reading needs no lock
+        assert reader.execute("SELECT status FROM jobs WHERE id = ?", [job_id]).fetchone()[0] == "running"
+        reader.close()
+    finally:
+        writer.rollback()
+        writer.close()
+
+    job = finished(root, job_id)
+    assert (job["status"], job["exit_code"]) == ("succeeded", 0)
 
 
 def test_requests_from_other_sites_are_refused(root, app):

@@ -14,6 +14,7 @@ from pathlib import Path
 
 DB_FILE = "hunt.db"
 SCHEMA_VERSION = 9  # 9: lead_signals (what discover --early-stage found); a rollback to 8 leaves it unread
+BUSY_TIMEOUT = 10  # seconds a statement waits for another connection's write to finish before "database is locked"
 
 DERIVED_TABLES = ("runs", "results", "roles", "watch_postings", "leads", "lead_signals", "interviews", "mail_updates",
                   "kits", "meta")
@@ -216,9 +217,13 @@ CREATE TABLE meta (
 
 def connect(root):
     """Opens <root>/hunt.db: recreates the derived tables when SCHEMA_VERSION changed, applies new user migrations."""
-    conn = sqlite3.connect(Path(root) / DB_FILE, timeout=10)
+    conn = sqlite3.connect(Path(root) / DB_FILE, timeout=BUSY_TIMEOUT)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")  # readers do not block the job watcher's writes
+    # With WAL, NORMAL waits for the disk at checkpoints only, not at every commit: on Railway's volume one wait can
+    # take seconds. A commit still survives the dashboard crashing; only a crash of the machine itself (power, kernel)
+    # can lose the last commits before a checkpoint, and it cannot corrupt the database.
+    conn.execute("PRAGMA synchronous = NORMAL")
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         drops = "".join(f"DROP TABLE IF EXISTS {table};" for table in DERIVED_TABLES)
         conn.executescript(f"BEGIN; {drops} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
