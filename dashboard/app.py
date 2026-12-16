@@ -7,6 +7,10 @@ POST also needs the per-process CSRF token (sent by htmx as the X-CSRF-Token hea
 websites open in the browser cannot start paid runs. The MCP endpoint (/mcp, with MCP_TOKEN: mcp_server.py) takes a
 bearer token instead of both, and no Origin but the dashboard's own.
 
+Pages and actions that touch hunt.db or the data files are plain `def` handlers, which FastAPI runs in its thread
+pool (an action reads its form through `_form`): a write that waits on a slow disk then holds up that request only,
+not the event loop and with it every other request.
+
 With PostHog on (`python -m dashboard` turns it on from POSTHOG_PROJECT_TOKEN and POSTHOG_HOST), each action of
 yours that succeeds is reported as an event (`posthog_client.capture`: a name and a few properties that are values
 from fixed sets, booleans or counts, never a company, a note or an id), each page you open as a $pageview of its
@@ -24,11 +28,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from starlette.datastructures import Headers
+from starlette.datastructures import FormData, Headers
 from starlette.routing import Match, Route
 
 from clients import posthog_client
@@ -170,6 +174,18 @@ class _ReportPageviews:
             posthog_client.pageview(route, _previous_route(scope, route))
 
 
+async def _form(request: Request) -> FormData:
+    """The submitted form, read on the event loop for an action that is a plain `def` (`form = Depends(_form)`).
+    FastAPI runs those in its thread pool: an action waits on hunt.db and the data files, which on a slow disk takes
+    seconds, and on the event loop that wait would hold up every other request, the polls of open pages included."""
+    return await request.form()
+
+
+async def _transcript_form(request: Request) -> FormData:
+    """`_form` for a transcript upload, whose file may be up to MAX_TRANSCRIPT_BYTES."""
+    return await request.form(max_part_size=MAX_TRANSCRIPT_BYTES)
+
+
 def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, password=None, schedule_entries=(),
                chat_bot=False, support_widget=None, mcp_token=None):
     """`hunt_command` replaces `python hunt.py` (tests use a stub); `allowed_hosts` are the accepted Host names;
@@ -188,19 +204,26 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
 
     @asynccontextmanager
     async def lifespan(app):
-        posthog_client.log("dashboard_started")
-        if scheduler:
-            scheduler.start()
-        if chat:
-            chat.start()
-        async with tools.session_manager.run() if tools else nullcontext():
-            yield
-        if scheduler:
-            scheduler.stop()
-        if chat:
-            chat.stop()
-        await posthog_client.flush_mcp()
-        posthog_client.flush()
+        # Open while the dashboard serves, so a request's connection is never the last one: closing the last one
+        # copies the WAL into hunt.db and waits for the disk, seconds on Railway's volume. The copy happens as the WAL
+        # grows instead (SQLite's automatic checkpoint, every 1000 pages).
+        held = db.connect(root)
+        try:
+            posthog_client.log("dashboard_started")
+            if scheduler:
+                scheduler.start()
+            if chat:
+                chat.start()
+            async with tools.session_manager.run() if tools else nullcontext():
+                yield
+            if scheduler:
+                scheduler.stop()
+            if chat:
+                chat.stop()
+            await posthog_client.flush_mcp()
+            posthog_client.flush()
+        finally:
+            held.close()
 
     app = FastAPI(title="Job hunt dashboard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -313,11 +336,14 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return response
 
     @contextmanager
-    def connection():
+    def connection(refresh=True):
+        """A hunt.db connection, after copying what changed in the pipeline's files (`refresh`): a full rebuild of the
+        derived tables, so whatever only needs the user tables (a job's row) passes refresh=False."""
         conn = db.connect(root)
         try:
-            with ingest_lock:
-                ingest.refresh(conn, root)
+            if refresh:
+                with ingest_lock:
+                    ingest.refresh(conn, root)
             yield conn
         finally:
             conn.close()
@@ -379,8 +405,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
             return render(request, name, conn, page="board", track=tracking.get(conn, kind, ref), **detail)
 
     @app.post("/track", response_class=HTMLResponse)
-    async def track(request: Request):
-        form = await request.form()
+    def track(request: Request, form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 item = tracking.update(
@@ -400,9 +425,9 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
             return render(request, "leads.html", conn, page="leads", status=status, **queries.leads(conn, status=status))
 
     @app.post("/leads/queue")
-    async def leads_queue(request: Request):
+    def leads_queue(form: FormData = Depends(_form)):
         """Appends the selected leads to companies.csv, so the next full run (scheduled or not) researches them."""
-        domains = (await request.form()).getlist("domains")
+        domains = form.getlist("domains")
         with connection() as conn:
             try:
                 ingest.queue_leads(conn, root, domains)
@@ -421,10 +446,9 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
                           mail_suggestions=suggestions, mail_confirmable=len(email_updates.confirmable(suggestions)))
 
     @app.post("/mail/decide")
-    async def mail_decide(request: Request):
+    def mail_decide(form: FormData = Depends(_form)):
         """Confirm an email update (set its suggested status on one tracked item, or add it to the pipeline as a new
         one when nothing tracked matches) or dismiss it."""
-        form = await request.form()
         with connection() as conn:
             try:
                 email_updates.decide(conn, form.get("update", ""), form.get("action", ""), form.get("kind", ""),
@@ -467,8 +491,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return templates.TemplateResponse(request, "partials/project_form.html", {"project": project})
 
     @app.post("/projects")
-    async def project_create(request: Request):
-        form = await request.form()
+    def project_create(form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 projects.create(conn, **{k: form.get(k, "") for k in projects.FIELDS})
@@ -478,8 +501,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return redirect("/projects")
 
     @app.post("/projects/{project_id}")
-    async def project_update(request: Request, project_id: int):
-        form = await request.form()
+    def project_update(project_id: int, form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 projects.update(conn, project_id, status=form.get("status"), **{k: form.get(k) for k in projects.FIELDS})
@@ -501,8 +523,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return redirect("/projects")
 
     @app.post("/projects/suggestions/{key}")
-    async def suggestion(request: Request, key: str):
-        form = await request.form()
+    def suggestion(key: str, form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 projects.accept(conn, key, status="dismissed" if form.get("action") == "dismiss" else "idea")
@@ -546,19 +567,19 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
                                           {"interview_id": interview_id, "values": values})
 
     @app.post("/interviews")
-    async def interview_create(request: Request):
+    def interview_create(form: FormData = Depends(_form)):
         try:
-            interview_id = interviews.create(root, await request.form())
+            interview_id = interviews.create(root, form)
         except ValueError as exc:
             return PlainTextResponse(str(exc), status_code=400)
         posthog_client.capture("interview_created")
         return redirect(f"/interviews/{interview_id}")
 
     @app.post("/interviews/{interview_id}")
-    async def interview_update(request: Request, interview_id: str):
+    def interview_update(interview_id: str, form: FormData = Depends(_form)):
         interview_dir_or_404(interview_id)
         try:
-            interviews.update(root, interview_id, await request.form())
+            interviews.update(root, interview_id, form)
         except ValueError as exc:
             return PlainTextResponse(str(exc), status_code=400)
         posthog_client.capture("interview_updated")
@@ -573,13 +594,12 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
             return render(request, "interview.html", conn, page="interviews", iv=detail)
 
     @app.post("/interviews/{interview_id}/transcript")
-    async def interview_transcript(request: Request, interview_id: str):
+    def interview_transcript(interview_id: str, form: FormData = Depends(_transcript_form)):
         """Upload a Wispr Flow meeting file (refined.ndjson) or paste `Name: text` lines. Replaces any transcript."""
         path = interview_dir_or_404(interview_id)
-        form = await request.form(max_part_size=MAX_TRANSCRIPT_BYTES)
         upload = form.get("file")
         if upload is not None and getattr(upload, "filename", ""):
-            raw, filename, source = await upload.read(MAX_TRANSCRIPT_BYTES + 1), upload.filename, "file"
+            raw, filename, source = upload.file.read(MAX_TRANSCRIPT_BYTES + 1), upload.filename, "file"
         else:
             raw, filename, source = (form.get("text") or "").encode(), "pasted text", "pasted"
         if len(raw) > MAX_TRANSCRIPT_BYTES:
@@ -595,10 +615,10 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return reload()
 
     @app.post("/interviews/{interview_id}/me")
-    async def interview_me(request: Request, interview_id: str):
+    def interview_me(interview_id: str, form: FormData = Depends(_form)):
         path = interview_dir_or_404(interview_id)
         transcript = interviews.load_json(path, interviews.TRANSCRIPT)
-        me = (await request.form()).get("me", "")
+        me = form.get("me", "")
         if transcript is None or me not in transcript["speakers"]:
             return PlainTextResponse("Choose one of the transcript's speakers.", status_code=400)
         interviews.save_json(path, interviews.TRANSCRIPT, transcript | {"me": me})
@@ -643,8 +663,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         )
 
     @app.post("/runs/preview", response_class=HTMLResponse)
-    async def run_preview(request: Request):
-        form = await request.form()
+    def run_preview(request: Request, form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 spec = jobs.build(conn, root, form)
@@ -663,8 +682,7 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         posthog_client.capture("hunt_run_started", {"kind": spec.kind, "trigger": trigger, **spec.options})
 
     @app.post("/runs")
-    async def run_start(request: Request):
-        form = await request.form()
+    def run_start(form: FormData = Depends(_form)):
         with connection() as conn:
             try:
                 spec = jobs.build(conn, root, form)
@@ -711,9 +729,8 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
             "submit": "Remove and sync",
         })
 
-    async def change_monitors(request, build):
+    def change_monitors(form, build):
         """New, Edit and Remove under Monitors: change monitors.csv and start the monitor-sync that makes Exa match."""
-        form = await request.form()
         with connection() as conn:
             try:
                 spec = build(root, form)
@@ -730,16 +747,16 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
         return redirect(f"/runs/jobs/{job_id}")
 
     @app.post("/runs/monitors")
-    async def monitor_add(request: Request):
-        return await change_monitors(request, monitors.new)
+    def monitor_add(form: FormData = Depends(_form)):
+        return change_monitors(form, monitors.new)
 
     @app.post("/runs/monitors/edit")
-    async def monitor_edit(request: Request):
-        return await change_monitors(request, monitors.edit)
+    def monitor_edit(form: FormData = Depends(_form)):
+        return change_monitors(form, monitors.edit)
 
     @app.post("/runs/monitors/remove")
-    async def monitor_remove(request: Request):
-        return await change_monitors(request, monitors.remove)
+    def monitor_remove(form: FormData = Depends(_form)):
+        return change_monitors(form, monitors.remove)
 
     def job_or_404(conn, job_id):
         job = jobs.get(conn, job_id)
@@ -757,8 +774,9 @@ def create_app(root=".", *, hunt_command=None, allowed_hosts=LOOPBACK_HOSTS, pas
     @app.get("/runs/jobs/{job_id}/log", response_class=HTMLResponse)
     def job_log(request: Request, job_id: int):
         """Polled every second while the job runs. The first poll that sees it finished reloads the whole page,
-        so the top bar and the saved-run summary update too."""
-        with connection() as conn:
+        so the top bar and the saved-run summary update too. A poll reads the job's row and log only: copying the
+        pipeline's files waits for that reload, not for each result file a run writes."""
+        with connection(refresh=False) as conn:
             job = job_or_404(conn, job_id)
             if job["status"] != "running":
                 return Response(status_code=204, headers={"HX-Refresh": "true"})

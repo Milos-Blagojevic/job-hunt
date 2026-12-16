@@ -7,11 +7,14 @@ delivery behave the same. Its output goes to jobs/<id>.log and its outcome to th
 
 import csv
 import json
+import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -21,10 +24,17 @@ from inbox import mail, outlook
 from interview import interviews
 from pipeline import runs
 
+logger = logging.getLogger("dashboard.jobs")
+
 JOBS_DIR = "jobs"
 HUNT_SCRIPT = Path(__file__).resolve().parent.parent / "hunt.py"
 SAVED_RUN = re.compile(r"Saved raw results to out/([^/\s]+)/")
 LOG_TAIL_BYTES = 200_000
+# Recording how a job ended: tries, each waiting up to db.BUSY_TIMEOUT for another write, and the pause before the
+# second, doubling after each (about two minutes in all). A job whose end is never recorded shows as running until
+# the dashboard restarts.
+END_ATTEMPTS = 6
+END_RETRY_SECONDS = 2
 
 RUN_MODES = {
     "dry_run": ("Dry run", ["--dry-run"]),  # research + score, digest printed in the log
@@ -399,18 +409,34 @@ class Runner:
             status = "partial"  # results saved, but some companies failed (hunt.py exits 1)
         else:
             status = "failed"
-        conn = db.connect(self.root)
         try:
-            with conn:
-                conn.execute(
-                    "UPDATE jobs SET status = ?, exit_code = ?, run_id = ?, finished_at = ? WHERE id = ?",
-                    [status, code, run_id, _now(), job_id],
-                )
+            self._record_end(job_id, status, code, run_id, _now())
         finally:
-            conn.close()
             with self._lock:
                 self._procs.pop(job_id, None)
                 self._cancelled.discard(job_id)
+
+    def _record_end(self, job_id, status, code, run_id, finished_at):
+        """Writes how the job ended, trying again while another connection holds hunt.db's write lock longer than
+        db.BUSY_TIMEOUT (a slow disk): given up on, the job would show as running for good."""
+        for attempt in range(END_ATTEMPTS):
+            try:
+                conn = db.connect(self.root)
+                try:
+                    with conn:
+                        conn.execute(
+                            "UPDATE jobs SET status = ?, exit_code = ?, run_id = ?, finished_at = ? WHERE id = ?",
+                            [status, code, run_id, finished_at, job_id],
+                        )
+                finally:
+                    conn.close()
+                return
+            except sqlite3.OperationalError as exc:
+                busy = (getattr(exc, "sqlite_errorcode", 0) & 0xFF) == sqlite3.SQLITE_BUSY  # extended codes too
+                if not busy or attempt == END_ATTEMPTS - 1:
+                    raise
+                logger.warning("job %s ended %s, but hunt.db is locked; trying again", job_id, status)
+                time.sleep(END_RETRY_SECONDS * 2**attempt)
 
     def read_log(self, job_id):
         return tail(self.log_path(job_id))
